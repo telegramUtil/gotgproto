@@ -2,13 +2,15 @@ package gotgproto
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/celestix/gotgproto/dispatcher"
 	"github.com/celestix/gotgproto/functions"
 	"github.com/celestix/gotgproto/storage"
-	"github.com/gotd/log"
-	"github.com/gotd/log/logzap"
+	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 	"go.uber.org/zap"
@@ -19,6 +21,25 @@ import (
 // Compile-time assertion: the fork-only exported constructor must keep its signature.
 var _ func(int, string, clientType, dispatcher.Dispatcher, *storage.PeerStorage, telegram.SessionStorage, *ClientOpts) (*Client, error) = NewClientWithStorageDispatcher
 
+// errSessionLoadSentinel is returned by sentinelSessionStorage.LoadSession.
+// It must differ from session.ErrNotFound: gotd treats ErrNotFound as a fresh
+// login and would go on to dial Telegram, while any other error makes
+// telegram.Client.Run return before touching the network.
+var errSessionLoadSentinel = errors.New("test sentinel: session load failed")
+
+// sentinelSessionStorage is an offline session.Storage that always fails to load.
+type sentinelSessionStorage struct{}
+
+var _ session.Storage = sentinelSessionStorage{}
+
+func (sentinelSessionStorage) LoadSession(context.Context) ([]byte, error) {
+	return nil, errSessionLoadSentinel
+}
+
+func (sentinelSessionStorage) StoreSession(context.Context, []byte) error {
+	return nil
+}
+
 // newOfflineClient builds a Client without touching the network or any storage.
 func newOfflineClient(logger *zap.Logger) *Client {
 	return &Client{
@@ -28,6 +49,27 @@ func newOfflineClient(logger *zap.Logger) *Client {
 		SystemLangCode: "en",
 		ClientLangCode: "en",
 		ctx:            context.Background(),
+		sessionStorage: sentinelSessionStorage{},
+	}
+}
+
+// runUntilSessionLoadFails runs the real telegram.Client.Run created by
+// initTelegramClient and asserts it stops at LoadSession without calling f.
+func runUntilSessionLoadFails(t *testing.T, c *Client) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var called atomic.Bool
+	err := c.Client.Run(ctx, func(context.Context) error {
+		called.Store(true)
+		return errors.New("callback must not run when session load fails")
+	})
+	if called.Load() {
+		t.Fatal("callback must not run when session load fails")
+	}
+	if !errors.Is(err, errSessionLoadSentinel) {
+		t.Fatalf("Run returned %v, want error wrapping %v", err, errSessionLoadSentinel)
 	}
 }
 
@@ -40,11 +82,13 @@ func TestInitTelegramClientWithZapLogger(t *testing.T) {
 		t.Fatal("initTelegramClient did not create telegram client")
 	}
 
-	// The bridge passed to gotd must forward records into the original zap core.
-	bridge := logzap.New(c.Logger)
-	bridge.Log(context.Background(), log.LevelInfo, "bridge-check")
-	if got := logs.FilterMessage("bridge-check").Len(); got != 1 {
-		t.Fatalf("logzap bridge forwarded %d records, want 1", got)
+	runUntilSessionLoadFails(t, c)
+
+	// gotd logs "Starting" through telegram.Options.Logger at the beginning of
+	// Run; it reaches the observer core only if initTelegramClient wired c.Logger.
+	if got := logs.FilterMessage("Starting").Len(); got < 1 {
+		t.Fatalf("observer captured %d %q records from gotd, want >= 1; all: %v",
+			got, "Starting", logs.All())
 	}
 }
 
@@ -55,6 +99,8 @@ func TestInitTelegramClientWithNilLogger(t *testing.T) {
 	if c.Client == nil {
 		t.Fatal("initTelegramClient did not create telegram client with nil logger")
 	}
+
+	runUntilSessionLoadFails(t, c)
 }
 
 func TestGetInputFileLocationDocumentEmptyThumbSize(t *testing.T) {
