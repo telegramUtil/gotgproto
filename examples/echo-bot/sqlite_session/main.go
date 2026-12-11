@@ -50,25 +50,16 @@ func start(ctx *ext.Context, update *ext.Update) error {
 	user := update.EffectiveUser()
 	_, _ = ctx.Reply(update, ext.ReplyTextString(fmt.Sprintf("Hello %s, I am @%s and will repeat all your messages.\nI was made using gotd and gotgproto.", user.FirstName, ctx.Self.Username)), &ext.ReplyOpts{
 		Markup: &tg.ReplyInlineMarkup{
-			Rows: []tg.KeyboardButtonRow{
+			Rows: []tg.KeyboardInlineButtonRow{
 				{
-					Buttons: []tg.KeyboardButtonClass{
-						&tg.KeyboardButtonURL{
-							Text: "gotd/td",
-							URL:  "https://github.com/gotd/td",
-						},
-						&tg.KeyboardButtonURL{
-							Text: "gotgproto",
-							URL:  "https://github.com/celestix/gotgproto",
-						},
+					Buttons: []tg.KeyboardInlineButton{
+						{Text: "gotd/td", Type: &tg.InlineButtonTypeURL{URL: "https://github.com/gotd/td"}},
+						{Text: "gotgproto", Type: &tg.InlineButtonTypeURL{URL: "https://github.com/celestix/gotgproto"}},
 					},
 				},
 				{
-					Buttons: []tg.KeyboardButtonClass{
-						&tg.KeyboardButtonCallback{
-							Text: "Click Here",
-							Data: []byte("cb_pressed"),
-						},
+					Buttons: []tg.KeyboardInlineButton{
+						{Text: "Click Here", Type: &tg.InlineButtonTypeCallback{Data: []byte("cb_pressed")}},
 					},
 				},
 			},
